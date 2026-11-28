@@ -778,7 +778,7 @@ import sys, struct, math, random, wave
 sr=int(sys.argv[1]); random.seed(42)
 w=wave.open(sys.argv[2],'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(sr)
 b0=b1=b2=0.0; out=bytearray()
-for k in range(sr*6):
+for k in range(sr*12):
     x=random.uniform(-1,1)
     b0=0.99765*b0+x*0.0990460; b1=0.96300*b1+x*0.2965164; b2=0.57000*b2+x*1.0526913
     pink=max(-1.0,min(1.0,(b0+b1+b2+x*0.1848)*0.25))
@@ -795,9 +795,12 @@ for rate in 44100 48000 32000 22050 24000 16000 11025 12000 8000; do
     lame --quiet -V6 $resample "$WORKDIR/sf.wav" "$WORKDIR/sf_src.mp3"
     ffmpeg -y -v error -i "$WORKDIR/sf_src.mp3" -f s16le "$WORKDIR/sf_a.s16" 2>/dev/null
     # gain: pink noise and a tone at a low constant bitrate, where LAME leaves global_gain
-    # room to move, and a repack moving it by 2 is heard by minimp3 (at 8 of the 9 rates).
-    # Generated here rather than by ffmpeg's anoisesrc, whose output differs between the
-    # versions CI and a workstation run: the fixture then moved no granule on CI
+    # room to move, and a repack moving it by 2 is heard by minimp3 (at 8 of the 9 rates
+    # here). Generated here rather than by ffmpeg's anoisesrc, whose output differs between
+    # versions. LAME's own float arithmetic still differs between x86-64 and arm64, and so
+    # does how many granules the fixture can move (27-131 on arm64 macOS, 0-37 on CI): a
+    # gain case that moves none still runs every check on the source's repack, which is
+    # the one that catches a move minimp3 hears
     gain_noise_wav "$rate" "$WORKDIR/sfg.wav"
     lame --quiet -b "$gain_kbps" --resample "$rate" "$WORKDIR/sfg.wav" "$WORKDIR/sfg_src.mp3"
     ffmpeg -y -v error -i "$WORKDIR/sfg_src.mp3" -f s16le "$WORKDIR/sfg_a.s16" 2>/dev/null
@@ -811,7 +814,7 @@ for rate in 44100 48000 32000 22050 24000 16000 11025 12000 8000; do
         if [ ! -x "$SF_INFLATE" ] || [ ! -x "$MINIMP3_PCM" ]; then status="$SF_INFLATE or $MINIMP3_PCM not built"
         else
             filled="$("$SF_INFLATE" "$src" "$fix" $flag)"
-            if [ "${filled%% *}" = "0" ] || { [ "$mode" != "gain" ] && [ "${filled##* }" = "0" ]; }; then
+            if [ "$mode" != "gain" ] && { [ "${filled%% *}" = "0" ] || [ "${filled##* }" = "0" ]; }; then
                 status="fixture filled no cells, or none short ($filled)"
             elif ! $BIN -z "$src" "$WORKDIR/sf_src_out.mp3" >/dev/null 2>&1 \
                  || ! $BIN -z "$fix" "$WORKDIR/sf_fix_out.mp3" >/dev/null 2>&1; then status="pack failed"
