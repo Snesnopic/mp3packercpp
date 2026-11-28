@@ -12,8 +12,8 @@
 // scalefactors as their fields hold, or, with no subblock_gain to move, as much of
 // what all its heard cells share into subblock_gain — 8 quarter steps per unit either
 // way, which a decoder that sums the two terms as one integer hears the same.
-// With --gain D (quarter steps) each long granule's global_gain moves by D where that
-// fits, and every heard cell's scalefactor by the same amount the other way, so the
+// With --gain D (quarter steps) each long granule's global_gain moves by D, or by -D
+// where D does not fit, and every heard cell's scalefactor by the same amount, so the
 // step every decoder sums is unchanged; granules whose band 21 (no scalefactor) is
 // heard, or that reuse values through scfsi, are left alone, as are short blocks — the
 // packer only moves global_gain on long ones, so the fixture's repack must come out
@@ -141,23 +141,26 @@ int main(int argc, char** argv) {
                                const size_t sf_bit, const size_t gain_bit, const int global_gain) {
         const int shift = scale ? 2 : 1;
         if (short_block || gain_d % (1 << shift) != 0 || last_band_active[0]) return;
-        const int dv = gain_d / (1 << shift);
-        if (global_gain + gain_d < 0 || global_gain + gain_d > 255) return;
-        bool fits = true, heard = false;
-        for (int cell = 0; cell < cells && fits; ++cell) {
-            if (!active[cell]) continue;
-            heard = true;
-            fits = values[cell] + dv >= 0 && values[cell] + dv < (1 << width[cell]);
+        for (const int d : {gain_d, -gain_d}) {
+            const int dv = d / (1 << shift);
+            if (global_gain + d < 0 || global_gain + d > 255) continue;
+            bool fits = true, heard = false;
+            for (int cell = 0; cell < cells && fits; ++cell) {
+                if (!active[cell]) continue;
+                heard = true;
+                fits = values[cell] + dv >= 0 && values[cell] + dv < (1 << width[cell]);
+            }
+            if (!fits || !heard) continue;
+            size_t bit = sf_bit;
+            for (int cell = 0; cell < cells; ++cell) {
+                if (active[cell]) put(bit, width[cell], static_cast<uint32_t>(values[cell] + dv));
+                bit += static_cast<size_t>(width[cell]);
+            }
+            put_file(gain_bit, 8, static_cast<uint32_t>(global_gain + d));
+            ++written;
+            if (short_block) ++written_short;
+            return;
         }
-        if (!fits || !heard) return;
-        size_t bit = sf_bit;
-        for (int cell = 0; cell < cells; ++cell) {
-            if (active[cell]) put(bit, width[cell], static_cast<uint32_t>(values[cell] + dv));
-            bit += static_cast<size_t>(width[cell]);
-        }
-        put_file(gain_bit, 8, static_cast<uint32_t>(global_gain + gain_d));
-        ++written;
-        if (short_block) ++written_short;
     };
     BitstreamReader r(res);
     for (size_t i = 0; i < starts.size(); ++i) {

@@ -37,9 +37,11 @@ add_executable(sf_inflate sf_inflate.cpp)
 target_link_libraries(sf_inflate PRIVATE mp3packercpp_core)
 
 # float decoder for scripts/test_matrix.sh; standalone, since the core builds minimp3
-# with 16-bit output
+# with 16-bit output. Scalar: minimp3's float-output SIMD initialisers do not compile
+# under MSVC for ARM64, and the matrix only ever compares two decodes of this one build.
 add_executable(minimp3_pcm minimp3_pcm.cpp)
 target_include_directories(minimp3_pcm PRIVATE ${CMAKE_SOURCE_DIR}/third_party/minimp3)
+target_compile_definitions(minimp3_pcm PRIVATE MINIMP3_NO_SIMD)
 
 add_executable(search_test search_test.cpp)
 target_link_libraries(search_test PRIVATE mp3packercpp_core)

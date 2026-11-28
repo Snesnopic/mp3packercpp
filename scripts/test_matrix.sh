@@ -742,10 +742,11 @@ done
 #               heard cells' scalefactors, 8 quarter steps per unit: the fixture must
 #               decode as its source, which checks that decoders sum the two terms as
 #               one integer, and the repack must come out the size the source's does
-#   gain      — each long granule's global_gain moves up by 4 quarter steps and every
-#               heard scalefactor down to match: the repack may lower global_gain by
-#               multiples of 4 only, the one move minimp3 (two float factors) hears
-#               exactly as the integer decoders do; moving by 2 changes its last bits
+#   gain      — each long granule's global_gain moves by 4 quarter steps (up, or down
+#               where up does not fit) and every heard scalefactor with it: the repack
+#               may move global_gain by multiples of 4 only, the one move minimp3 (two
+#               float factors) hears exactly as the integer decoders do; moving by 2
+#               changes its last bits. The repack must come out the size of the source's
 #   band12    — short band 12 has no scalefactor, so a window whose band 12 is heard
 #               must keep its subblock_gain, and long band 21 likewise, so a granule
 #               that hears it must keep its global_gain; noise bursts up to the lowpass
@@ -771,6 +772,20 @@ for k in range(sr*6):
 w.writeframes(bytes(out)); w.close()
 " "$1" "$2"
 }
+gain_noise_wav() { # gain_noise_wav RATE OUT: pink noise left, a quiet 330 Hz tone right
+    python3 -c "
+import sys, struct, math, random, wave
+sr=int(sys.argv[1]); random.seed(42)
+w=wave.open(sys.argv[2],'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(sr)
+b0=b1=b2=0.0; out=bytearray()
+for k in range(sr*6):
+    x=random.uniform(-1,1)
+    b0=0.99765*b0+x*0.0990460; b1=0.96300*b1+x*0.2965164; b2=0.57000*b2+x*1.0526913
+    pink=max(-1.0,min(1.0,(b0+b1+b2+x*0.1848)*0.25))
+    out+=struct.pack('<hh', int(32000*pink), int(4000*math.sin(2*math.pi*330*k/sr)))
+w.writeframes(bytes(out)); w.close()
+" "$1" "$2"
+}
 echo ""
 echo "== scalefactor re-coding (free cells, intensity positions, subblock_gain, global_gain) =="
 for rate in 44100 48000 32000 22050 24000 16000 11025 12000 8000; do
@@ -780,10 +795,10 @@ for rate in 44100 48000 32000 22050 24000 16000 11025 12000 8000; do
     lame --quiet -V6 $resample "$WORKDIR/sf.wav" "$WORKDIR/sf_src.mp3"
     ffmpeg -y -v error -i "$WORKDIR/sf_src.mp3" -f s16le "$WORKDIR/sf_a.s16" 2>/dev/null
     # gain: pink noise and a tone at a low constant bitrate, where LAME leaves global_gain
-    # room to drop and a repack moving it by 2 is heard by minimp3 at every rate here
-    ffmpeg -y -v error -f lavfi -i "anoisesrc=duration=6:color=pink:sample_rate=$rate:seed=42" \
-           -f lavfi -i "sine=frequency=330:duration=6:sample_rate=$rate" \
-           -filter_complex "[0][1]amerge=inputs=2" "$WORKDIR/sfg.wav" 2>/dev/null
+    # room to move, and a repack moving it by 2 is heard by minimp3 (at 8 of the 9 rates).
+    # Generated here rather than by ffmpeg's anoisesrc, whose output differs between the
+    # versions CI and a workstation run: the fixture then moved no granule on CI
+    gain_noise_wav "$rate" "$WORKDIR/sfg.wav"
     lame --quiet -b "$gain_kbps" --resample "$rate" "$WORKDIR/sfg.wav" "$WORKDIR/sfg_src.mp3"
     ffmpeg -y -v error -i "$WORKDIR/sfg_src.mp3" -f s16le "$WORKDIR/sfg_a.s16" 2>/dev/null
     for mode in $modes; do
