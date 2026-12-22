@@ -470,20 +470,16 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         global_res.resize(frame_main_starts[i] + fr.main_data_size, 0x00);
     }
 
-    std::atomic<size_t> current_frame{0};
     unsigned int active_threads = num_threads > 0 ? num_threads : std::max(1u, std::thread::hardware_concurrency());
 
-    auto worker = [&]() {
-        // Per-worker buffers, reused for every frame: the coder fills a spectrum and
+    const auto optimize_frames = [&](const size_t first, const size_t last) {
+        // Per-call buffers, reused for every frame: the coder fills a spectrum and
         // zeroes only the tail it did not write.
         Spectrum spectra[2][2]{}, vcoeffs{};
         GranuleWork work[2][2];
         Mpeg1ScalefactorChannel chans[2];
         LsfScalefactors lsf[2];
-        while (true) {
-            size_t i = current_frame.fetch_add(1);
-            if (i >= N) break;
-
+        for (size_t i = first; i < last; ++i) {
             auto& frame = all_frames[i];
             if (has_vbri && i == 0) {
                 optimized_main_data[i].clear();
@@ -791,9 +787,23 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
     // Spawning and joining threads costs more than the work when there is no
     // Huffman search to do: without -z a frame's worth of work is a slice copy, and
     // sixteen threads were being created to share it.
-    if (active_threads == 1 || !this->recompress_huffman) {
-        worker();
+    constexpr size_t frames_per_block = 32;
+    const size_t blocks = (N + frames_per_block - 1) / frames_per_block;
+    const auto optimize_block = [&](const size_t block) {
+        const size_t first = block * frames_per_block;
+        optimize_frames(first, std::min(N, first + frames_per_block));
+    };
+    if (!this->recompress_huffman) {
+        optimize_frames(0, N);
+    } else if (this->parallel_for) {
+        this->parallel_for(blocks, optimize_block);
+    } else if (active_threads == 1) {
+        optimize_frames(0, N);
     } else {
+        std::atomic<size_t> next_block{0};
+        const auto worker = [&] {
+            for (size_t block; (block = next_block.fetch_add(1)) < blocks;) optimize_block(block);
+        };
         std::vector<std::thread> threads;
         threads.reserve(active_threads);
         for (unsigned int t = 0; t < active_threads; ++t) {

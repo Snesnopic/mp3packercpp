@@ -1,6 +1,8 @@
 #ifndef MP3PACKERCPP_PACKER_HPP
 #define MP3PACKERCPP_PACKER_HPP
 
+#include <cstddef>
+#include <functional>
 #include <vector>
 #include <string>
 
@@ -22,6 +24,16 @@ public:
     
     /** @brief Number of threads to use. If 0, uses auto-detection. */
     unsigned int num_threads = 0;
+
+    /**
+     * @brief If set, runs the per-frame search in place of the packer's own threads.
+     *
+     * It must call the body once for every index below the count it is given and
+     * return when all of them are done; calls may overlap. @ref num_threads is
+     * ignored then. An exception it throws, a caller's way to give up, leaves
+     * @ref process before anything is written.
+     */
+    std::function<void(std::size_t, const std::function<void(std::size_t)>&)> parallel_for;
 
     /**
      * @brief Emit a constant-bitrate stream instead of letting each frame shrink.
