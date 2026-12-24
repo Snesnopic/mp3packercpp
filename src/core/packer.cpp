@@ -470,6 +470,19 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         global_res.resize(frame_main_starts[i] + fr.main_data_size, 0x00);
     }
 
+    // the first frames of a cut stream need bytes from before the cut: they keep their side info and how many are missing
+    const size_t first_audio = has_tag_frame ? 1 : 0;
+    std::vector<int> missing;   // for each of those frames, from first_audio on
+    for (size_t i = first_audio; i < N; ++i) {
+        const size_t before = frame_main_starts[i] - frame_main_starts[first_audio];
+        const size_t reach = all_frames[i].side_info.main_data_begin;
+        if (reach <= before) break;
+        missing.push_back(static_cast<int>(reach - before));
+    }
+    const auto missing_of = [&](const size_t i) {
+        return i >= first_audio && i - first_audio < missing.size() ? missing[i - first_audio] : 0;
+    };
+
     unsigned int active_threads = num_threads > 0 ? num_threads : std::max(1u, std::thread::hardware_concurrency());
 
     const auto optimize_frames = [&](const size_t first, const size_t last) {
@@ -531,6 +544,21 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
             }
         int n_ch = (frame.header.channel_mode == ChannelMode::Mono) ? 1 : 2;
         int n_gr = (frame.header.version == MpegVersion::MPEG1) ? 2 : 1;
+
+        if (const int lost = missing_of(i); lost > 0) {
+            int bits = 0;
+            for (int gr = 0; gr < n_gr; ++gr)
+                for (int ch = 0; ch < n_ch; ++ch) bits += frame.side_info.gr[gr][ch].part2_3_length;
+            // the data of all but the last of them ended before the cut
+            const bool last = i + 1 == first_audio + missing.size();
+            const size_t want = last ? static_cast<size_t>(std::max(0, (bits + 7) / 8 - lost)) : 0;
+            const size_t from = frame_main_starts[first_audio];
+            const size_t have = std::min(want, global_res.size() - from);
+            optimized_main_data[i].assign(global_res.begin() + static_cast<ptrdiff_t>(from),
+                                          global_res.begin() + static_cast<ptrdiff_t>(from + have));
+            optimized_main_data[i].resize(want, 0x00);
+            continue;
+        }
 
         BitstreamReader data_reader(global_res);
         size_t frame_main_start = frame_main_starts[i];
@@ -860,7 +888,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
 
     const auto crc_size_of = [&](const size_t index) {
         if (has_xing && index == 0) return 0;
-        return (this->keep_crc && all_frames[index].header.has_crc) ? 2 : 0;
+        return ((this->keep_crc || missing_of(index) > 0) && all_frames[index].header.has_crc) ? 2 : 0;
     };
 
     // When the frames after a break reach back into the reservoir, what they find
@@ -900,12 +928,16 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
             f.fixed = true;
             f.fixed_index = b.index;
             f.fixed_padding = b.padding;
+        } else if (missing_of(i) > 0 && missing_of(i + 1) > 0) {
+            // a larger reservoir would leave main_data_begin no room for the missing bytes
+            f.pinned = true;
+            f.fixed_index = all_frames[i].header.bitrate.index;
+            f.fixed_padding = all_frames[i].header.padding;
         }
         return f;
     };
     bool seamed = false;
     if (tail_reach > 0) {
-        const size_t first_audio = has_tag_frame ? 1 : 0;
         n_lay = first_audio;
         // a constant bitrate cannot be held across frames copied at their own sizes
         if (!(this->constant_bitrate || this->min_bitrate_kbps > 0) && N > first_audio + 1) {
@@ -919,7 +951,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
                 if (k > frame_main_starts[f] || static_cast<int>(k) > reservoir_cap) continue;
                 LayoutFrame last = all[f - 1];
                 last.need += static_cast<int>(k);
-                if (layout.seam_fits(costs[f - 1 - first], last, {static_cast<int>(k), f >= 2})) {
+                if (layout.seam_fits(costs[f - 1 - first], last, {static_cast<int>(k), f >= 2 && missing_of(f - 1) == 0})) {
                     n_lay = f;
                     glue = k;
                     seamed = true;
@@ -955,6 +987,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
     // sizes the repack already produced — so the whole scan costs one pass per
     // candidate bitrate.
     const int* bitrates = bitrate_table_for(version);
+    bool keep_missing = true;
     const auto cbr_fits = [&](const int bitrate_kbps) {
         int remainder = 0, reservoir = 0;
         for (size_t i = 0; i < n_lay; ++i) {
@@ -972,6 +1005,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
                 reservoir = 0;
                 continue;
             }
+            if (keep_missing && missing_of(i) > 0 && reservoir + missing_of(i) > max_reservoir_bytes) return false;
             const int projected = reservoir + data_size - needed;
             if (projected < 0) return false;
             reservoir = std::min(projected, max_reservoir_bytes);
@@ -983,15 +1017,17 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
     int cbr_index = 0;
     const bool want_cbr = this->constant_bitrate || this->min_bitrate_kbps > 0;
     if (want_cbr) {
-        for (int index = 1; index <= 14; ++index) {
+        // a cut start that no bitrate can keep as it is doesn't rule them all out
+        for (int index = 1; index <= 28 && cbr_bitrate == 0; ++index) {
+            keep_missing = index <= 14;
+            const int i = (index - 1) % 14 + 1;
             // The floor only raises the starting point; a bitrate the frames do not
             // fit in is never usable, so feasibility is checked either way. Forcing
             // an under-sized bitrate would produce a structurally broken file.
-            if (bitrates[index] < this->min_bitrate_kbps) continue;   // floor, rounded up
-            if (!cbr_fits(bitrates[index])) continue;
-            cbr_bitrate = bitrates[index];
-            cbr_index = index;
-            break;
+            if (bitrates[i] < this->min_bitrate_kbps) continue;   // floor, rounded up
+            if (!cbr_fits(bitrates[i])) continue;
+            cbr_bitrate = bitrates[i];
+            cbr_index = i;
         }
         if (cbr_bitrate == 0) {
             throw std::runtime_error("no constant bitrate can hold this file");
@@ -1009,7 +1045,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
     if (cbr_bitrate == 0) {
         std::vector<LayoutFrame> frames(n_lay);
         for (size_t i = 0; i < n_lay; ++i) frames[i] = layout_frame(i);
-        const LayoutSeam seam{static_cast<int>(glue), n_lay >= 2};
+        const LayoutSeam seam{static_cast<int>(glue), n_lay >= 2 && missing_of(n_lay - 1) == 0};
         steps = layout.solve(frames, seamed ? &seam : nullptr);
     }
 
@@ -1056,7 +1092,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         if (has_xing && i == 0 && static_cast<int>(optimized_main_data[0].size()) < data_size)
             optimized_main_data[0].resize(static_cast<size_t>(data_size), 0x00);
 
-        side.main_data_begin = static_cast<uint16_t>(current_reservoir);
+        side.main_data_begin = static_cast<uint16_t>(std::min(current_reservoir + missing_of(i), max_reservoir_bytes));
         reservoir_bytes += optimized_main_data[i].size();
         current_reservoir = projected_reservoir;
         chosen_bitrates[i] = bitrate_use;
@@ -1074,7 +1110,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         const size_t slack = static_cast<size_t>(current_reservoir);
         const size_t last = n_lay - 1;
         auto& last_side = all_frames[last].side_info;
-        const size_t moved = last >= 1 ? std::min<size_t>(slack, last_side.main_data_begin) : 0;
+        const size_t moved = last >= 1 && missing_of(last) == 0 ? std::min<size_t>(slack, last_side.main_data_begin) : 0;
         if (moved > 0) optimized_main_data[last - 1].insert(optimized_main_data[last - 1].end(), moved, uint8_t{0});
         last_side.main_data_begin = static_cast<uint16_t>(last_side.main_data_begin - moved);
         auto& piece = optimized_main_data[last];

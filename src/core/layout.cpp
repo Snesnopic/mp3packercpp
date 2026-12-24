@@ -84,7 +84,7 @@ int64_t FrameLayout::seam_step(const std::vector<int32_t>& before, const LayoutF
     std::fill(next.begin(), next.end(), kInf);
     for (const Option& o : options_) {
         const int data = o.size - frame.overhead;
-        if (data < 0) continue;
+        if (data < 0 || !allows(frame, o)) continue;
         for (int r = 0; r <= cap_; ++r) {
             if (before[static_cast<size_t>(r)] >= kInf || !transition_ok(r, data, frame, &seam)) continue;
             const size_t t = static_cast<size_t>(std::min(cap_, r + data - frame.need));
@@ -121,7 +121,7 @@ int32_t FrameLayout::advance(const std::vector<Run>& before, const LayoutFrame& 
         work.reach.clear();
         for (const Option& o : options_) {
             const int data = o.size - frame.overhead;
-            if (data < 0) continue;
+            if (data < 0 || !allows(frame, o)) continue;
             const int s = data - frame.need;
             const int a = std::max(run.lo, -s), b = std::min(run.hi, cap - 1 - s);
             if (a <= b) {
@@ -265,7 +265,7 @@ std::vector<LayoutStep> FrameLayout::solve(const std::vector<LayoutFrame>& frame
             const int64_t target = static_cast<int64_t>(seam_after[static_cast<size_t>(t)]) + seam_offset;
             for (const Option& o : options_) {
                 const int data = o.size - frame.overhead;
-                if (data < 0) continue;
+                if (data < 0 || !allows(frame, o)) continue;
                 for (int r = 0; r <= cap; ++r) {
                     if (seam_before[static_cast<size_t>(r)] >= kInf || !transition_ok(r, data, frame, seam)) continue;
                     if (std::min(cap, r + data - frame.need) != t) continue;
@@ -281,7 +281,7 @@ std::vector<LayoutStep> FrameLayout::solve(const std::vector<LayoutFrame>& frame
             // smallest frame first, then the smallest reservoir it can come from
             for (const Option& o : options_) {
                 const int data = o.size - frame.overhead;
-                if (data < 0) continue;
+                if (data < 0 || !allows(frame, o)) continue;
                 const int s = data - frame.need;
                 if (t < cap) {
                     const int r = t - s;

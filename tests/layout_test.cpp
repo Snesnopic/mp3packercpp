@@ -40,6 +40,7 @@ long long replay(const Spec& s, const std::vector<LayoutFrame>& f, const std::ve
             if (e.second == choice[i]) size = e.first;
         total += size;
         if (f[i].fixed) { r = 0; continue; }
+        if (f[i].pinned && choice[i] != std::make_pair(f[i].fixed_index, f[i].fixed_padding)) return -1;
         const int data = size - f[i].overhead;
         const int left = r + data - f[i].need;
         if (data < 0 || left < 0) return -1;
@@ -57,8 +58,9 @@ long long brute(const Spec& s, const std::vector<LayoutFrame>& f, const LayoutSe
     const auto table = sizes(s);
     long long best = -1;
     std::vector<size_t> idx(f.size(), 0);
+    const auto held = [&](const size_t i) { return f[i].fixed || f[i].pinned; };
     for (size_t i = 0; i < f.size(); ++i)
-        if (f[i].fixed) idx[i] = static_cast<size_t>(2 * (f[i].fixed_index - 1) + (f[i].fixed_padding ? 1 : 0));
+        if (held(i)) idx[i] = static_cast<size_t>(2 * (f[i].fixed_index - 1) + (f[i].fixed_padding ? 1 : 0));
     for (;;) {
         long long total = 0;
         int r = 0;
@@ -78,8 +80,8 @@ long long brute(const Spec& s, const std::vector<LayoutFrame>& f, const LayoutSe
         }
         if (ok && (best < 0 || total < best)) best = total;
         size_t k = 0;
-        while (k < f.size() && (f[k].fixed || ++idx[k] == table.size())) {
-            if (!f[k].fixed) idx[k] = 0;
+        while (k < f.size() && (held(k) || ++idx[k] == table.size())) {
+            if (!held(k)) idx[k] = 0;
             ++k;
         }
         if (k == f.size()) break;
@@ -134,8 +136,9 @@ int main() {
             f[i].overhead = 4 + (rng() % 2 ? 32 : 17) + (rng() % 4 == 0 ? 2 : 0);
             f[i].need = static_cast<int>(rng() % static_cast<unsigned>(scale));
             if (rng() % 6 == 0) f[i].need = 0;
-            if (i == 0 && rng() % 4 == 0) {
-                f[i].fixed = true;
+            const bool fixed = i == 0 && rng() % 4 == 0;
+            if (fixed || rng() % 6 == 0) {
+                (fixed ? f[i].fixed : f[i].pinned) = true;
                 f[i].fixed_index = 1 + static_cast<int>(rng() % 14);
                 f[i].fixed_padding = rng() & 1;
             }

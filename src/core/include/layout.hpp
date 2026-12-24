@@ -14,6 +14,7 @@ struct LayoutFrame {
     bool fixed = false;        // keeps fixed_index/fixed_padding, and the reservoir restarts empty after it
     int fixed_index = 0;
     bool fixed_padding = false;
+    bool pinned = false;       // keeps fixed_index/fixed_padding, the reservoir goes on as usual
 };
 
 // The last frame before a stream break: the frame after it reaches back `extra`
@@ -76,6 +77,9 @@ private:
                       std::vector<int32_t>& next) const;
     std::vector<int32_t> to_costs(const std::vector<Run>& runs) const;
     std::vector<Run> from_costs(const std::vector<int32_t>& costs) const;
+    static bool allows(const LayoutFrame& frame, const Option& o) {
+        return !frame.pinned || (o.index == frame.fixed_index && o.padding == frame.fixed_padding);
+    }
     bool transition_ok(int r, int data, const LayoutFrame& frame, const LayoutSeam* seam) const;
 };
 
