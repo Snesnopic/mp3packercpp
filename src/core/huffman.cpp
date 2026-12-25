@@ -291,7 +291,7 @@ static const DecodeLut* decode_luts() {
 
 HuffmanOptimizer::HuffmanOptimizer() = default;
 
-void HuffmanOptimizer::decode_quantized_coefficients(
+bool HuffmanOptimizer::decode_quantized_coefficients(
         Spectrum& coeffs, const HuffmanConfig& config, BitstreamReader& reader,
         const uint32_t samplerate, const int max_huffman_bits) {
     int out_off = 0;
@@ -505,6 +505,7 @@ void HuffmanOptimizer::decode_quantized_coefficients(
     // rewrote 1.1 kB per granule to no purpose, since a granule that codes half its
     // coefficients leaves the rest untouched anyway.
     std::fill(coeffs.begin() + out_off, coeffs.end(), int16_t{0});
+    return cont && config.big_values <= 288;
 }
 
 // --- search cost machinery -------------------------------------------------

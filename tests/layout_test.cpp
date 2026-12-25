@@ -40,7 +40,7 @@ long long replay(const Spec& s, const std::vector<LayoutFrame>& f, const std::ve
             if (e.second == choice[i]) size = e.first;
         total += size;
         if (f[i].fixed) { r = 0; continue; }
-        if (f[i].pinned && choice[i] != std::make_pair(f[i].fixed_index, f[i].fixed_padding)) return -1;
+        if (f[i].missing > 0 && r + f[i].missing > s.cap) return -1;
         const int data = size - f[i].overhead;
         const int left = r + data - f[i].need;
         if (data < 0 || left < 0) return -1;
@@ -58,7 +58,7 @@ long long brute(const Spec& s, const std::vector<LayoutFrame>& f, const LayoutSe
     const auto table = sizes(s);
     long long best = -1;
     std::vector<size_t> idx(f.size(), 0);
-    const auto held = [&](const size_t i) { return f[i].fixed || f[i].pinned; };
+    const auto held = [&](const size_t i) { return f[i].fixed; };
     for (size_t i = 0; i < f.size(); ++i)
         if (held(i)) idx[i] = static_cast<size_t>(2 * (f[i].fixed_index - 1) + (f[i].fixed_padding ? 1 : 0));
     for (;;) {
@@ -70,7 +70,7 @@ long long brute(const Spec& s, const std::vector<LayoutFrame>& f, const LayoutSe
             total += size;
             if (f[i].fixed) { r = 0; continue; }
             const int data = size - f[i].overhead, left = r + data - f[i].need;
-            ok = data >= 0 && left >= 0;
+            ok = data >= 0 && left >= 0 && (f[i].missing == 0 || r + f[i].missing <= s.cap);
             if (ok && seam && i + 1 == f.size()) {
                 const int excess = std::max(0, left - s.cap), end = std::min(s.cap, left);
                 const int moved = seam->has_prev ? std::min(end, r) : 0;
@@ -136,11 +136,12 @@ int main() {
             f[i].overhead = 4 + (rng() % 2 ? 32 : 17) + (rng() % 4 == 0 ? 2 : 0);
             f[i].need = static_cast<int>(rng() % static_cast<unsigned>(scale));
             if (rng() % 6 == 0) f[i].need = 0;
-            const bool fixed = i == 0 && rng() % 4 == 0;
-            if (fixed || rng() % 6 == 0) {
-                (fixed ? f[i].fixed : f[i].pinned) = true;
+            if (i == 0 && rng() % 4 == 0) {
+                f[i].fixed = true;
                 f[i].fixed_index = 1 + static_cast<int>(rng() % 14);
                 f[i].fixed_padding = rng() & 1;
+            } else if (rng() % 4 == 0) {
+                f[i].missing = 1 + static_cast<int>(rng() % static_cast<unsigned>(s.cap));
             }
         }
         LayoutSeam seam{static_cast<int>(rng() % static_cast<unsigned>(s.cap + 1)), n >= 2};

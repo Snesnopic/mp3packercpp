@@ -470,18 +470,40 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         global_res.resize(frame_main_starts[i] + fr.main_data_size, 0x00);
     }
 
-    // the first frames of a cut stream need bytes from before the cut: they keep their side info and how many are missing
+    // A frame may reach back further than the bytes the one before it has left: the
+    // first ones of a stream cut out of a longer one, the first after a join, the one
+    // after a damaged length. Decoders notice and don't play all of it, so those keep
+    // their side info, their data starts where the bytes left do, and the count of
+    // the missing ones is kept.
     const size_t first_audio = has_tag_frame ? 1 : 0;
-    std::vector<int> missing;   // for each of those frames, from first_audio on
-    for (size_t i = first_audio; i < N; ++i) {
-        const size_t before = frame_main_starts[i] - frame_main_starts[first_audio];
-        const size_t reach = all_frames[i].side_info.main_data_begin;
-        if (reach <= before) break;
-        missing.push_back(static_cast<int>(reach - before));
-    }
-    const auto missing_of = [&](const size_t i) {
-        return i >= first_audio && i - first_audio < missing.size() ? missing[i - first_audio] : 0;
+    std::vector<uint8_t> frame_is_damaged(N, 0);
+    std::vector<int> missing(N + 1, 0);
+    const auto main_bytes = [&](const size_t i) {
+        const auto& frame = all_frames[i];
+        const int n_gr = frame.header.version == MpegVersion::MPEG1 ? 2 : 1;
+        const int n_ch = frame.header.channel_mode == ChannelMode::Mono ? 1 : 2;
+        size_t bits = 0;
+        for (int gr = 0; gr < n_gr; ++gr)
+            for (int ch = 0; ch < n_ch; ++ch) bits += frame.side_info.gr[gr][ch].part2_3_length;
+        return (bits + 7) / 8;
     };
+    size_t used = N > first_audio ? frame_main_starts[first_audio] : 0;   // where the bytes left start
+    for (size_t i = first_audio; i < N; ++i) {
+        const SideInfo& side = all_frames[i].side_info;
+        const size_t reach = side.main_data_begin;
+        const size_t left = frame_main_starts[i] - used;
+        if (reach > left) missing[i] = static_cast<int>(reach - left);
+        const size_t end = frame_main_starts[i] + main_bytes(i);   // `reach` too high
+        const size_t next = frame_main_starts[i] + all_frames[i].main_data_size;
+        // data running into the frames after it, which a decoder doesn't have yet
+        if (end > next + reach) frame_is_damaged[i] = 1;
+        used = std::min(next, std::max(used + reach, end) - reach);
+        // values no decoder takes: what is left after one is each decoder's own business
+        for (const auto& granule : side.gr)
+            for (const GrChInfo& g : granule)
+                if (g.big_values > 288 || (g.window_switching_flag && g.block_type == 0)) frame_is_damaged[i] = 1;
+    }
+    const auto missing_of = [&](const size_t i) { return missing[i]; };
 
     unsigned int active_threads = num_threads > 0 ? num_threads : std::max(1u, std::thread::hardware_concurrency());
 
@@ -545,14 +567,10 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         int n_ch = (frame.header.channel_mode == ChannelMode::Mono) ? 1 : 2;
         int n_gr = (frame.header.version == MpegVersion::MPEG1) ? 2 : 1;
 
-        if (const int lost = missing_of(i); lost > 0) {
-            int bits = 0;
-            for (int gr = 0; gr < n_gr; ++gr)
-                for (int ch = 0; ch < n_ch; ++ch) bits += frame.side_info.gr[gr][ch].part2_3_length;
-            // the data of all but the last of them ended before the cut
-            const bool last = i + 1 == first_audio + missing.size();
-            const size_t want = last ? static_cast<size_t>(std::max(0, (bits + 7) / 8 - lost)) : 0;
-            const size_t from = frame_main_starts[first_audio];
+        if (const size_t lost = static_cast<size_t>(missing_of(i)); lost > 0) {
+            const size_t bytes = main_bytes(i);
+            const size_t want = bytes > lost ? bytes - lost : 0;
+            const size_t from = frame_main_starts[i] + lost - frame.side_info.main_data_begin;
             const size_t have = std::min(want, global_res.size() - from);
             optimized_main_data[i].assign(global_res.begin() + static_cast<ptrdiff_t>(from),
                                           global_res.begin() + static_cast<ptrdiff_t>(from + have));
@@ -674,7 +692,14 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
                     int scalefac_bits = static_cast<int>(data_reader.tell_bit() - gc_orig_start);
                     int max_huff_bits = side_copy.gr[gr][ch].part2_3_length - scalefac_bits;
                     Spectrum& coeffs = spectra[gr][ch];
-                    HuffmanOptimizer::decode_quantized_coefficients(coeffs, orig_cfg, data_reader, frame.header.samplerate, max_huff_bits);
+                    // Nor do they agree on a damaged granule, whose bits end among its
+                    // scalefactors or big values, or that declares more of those than
+                    // there are coefficients. Decoders read on past it, into bytes that
+                    // depend on how the frames are laid out.
+                    if (!HuffmanOptimizer::decode_quantized_coefficients(coeffs, orig_cfg, data_reader, frame.header.samplerate, max_huff_bits) || max_huff_bits < 0) {
+                        frame_is_damaged[i] = 1;
+                        throw std::runtime_error("damaged granule");
+                    }
                     // The other such case: a last count1 quad that runs past
                     // part2_3_length. We read it whole, as the original mp3packer did;
                     // ffmpeg and the ISO reference drop it; minimp3 keeps it only if
@@ -842,6 +867,9 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         }
     }
     
+    this->damaged_frames = static_cast<size_t>(std::count(frame_is_damaged.begin(), frame_is_damaged.end(), uint8_t{1}));
+    if (this->damaged_frames > 0 && this->refuse_damaged) return;
+
     DEBUG_LOG("Huffman optimization completed. Running reservoir constraint solver...");
 
     // backward pass (constraint solver for carry-over reservoir)
@@ -928,12 +956,8 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
             f.fixed = true;
             f.fixed_index = b.index;
             f.fixed_padding = b.padding;
-        } else if (missing_of(i) > 0 && missing_of(i + 1) > 0) {
-            // a larger reservoir would leave main_data_begin no room for the missing bytes
-            f.pinned = true;
-            f.fixed_index = all_frames[i].header.bitrate.index;
-            f.fixed_padding = all_frames[i].header.padding;
         }
+        f.missing = missing_of(i);
         return f;
     };
     bool seamed = false;
@@ -948,7 +972,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
             const auto costs = layout.costs_from(all, first);
             for (size_t f = N - 1; f > first_audio && f + 64 >= N; --f) {
                 const size_t k = all_frames[f].side_info.main_data_begin;   // still the input's
-                if (k > frame_main_starts[f] || static_cast<int>(k) > reservoir_cap) continue;
+                if (k > frame_main_starts[f] || static_cast<int>(k) > reservoir_cap || missing_of(f) > 0) continue;
                 LayoutFrame last = all[f - 1];
                 last.need += static_cast<int>(k);
                 if (layout.seam_fits(costs[f - 1 - first], last, {static_cast<int>(k), f >= 2 && missing_of(f - 1) == 0})) {
@@ -1092,6 +1116,10 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         if (has_xing && i == 0 && static_cast<int>(optimized_main_data[0].size()) < data_size)
             optimized_main_data[0].resize(static_cast<size_t>(data_size), 0x00);
 
+        if (missing_of(i) > 0 && current_reservoir + missing_of(i) > max_reservoir_bytes) {
+            ++this->damaged_frames;
+            if (this->refuse_damaged) return;
+        }
         side.main_data_begin = static_cast<uint16_t>(std::min(current_reservoir + missing_of(i), max_reservoir_bytes));
         reservoir_bytes += optimized_main_data[i].size();
         current_reservoir = projected_reservoir;

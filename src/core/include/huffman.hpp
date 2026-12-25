@@ -56,8 +56,10 @@ public:
      * @param samplerate Sampling rate of the frame in Hz.
      * @param max_huffman_bits Maximum bits to consume (part2_3_length - part2_length).
      *                         Pass -1 to decode until big_values/count1 are exhausted.
+     * @return False when the bits run out before every declared pair is read, or more
+     *         pairs are declared than a granule holds: only damaged frames do either.
      */
-    static void decode_quantized_coefficients(Spectrum& coeffs, const HuffmanConfig& config, BitstreamReader& reader, uint32_t samplerate, int max_huffman_bits = -1);
+    static bool decode_quantized_coefficients(Spectrum& coeffs, const HuffmanConfig& config, BitstreamReader& reader, uint32_t samplerate, int max_huffman_bits = -1);
 
     /**
      * @brief Performs brute-force search to find the optimal Huffman table combination.

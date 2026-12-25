@@ -73,6 +73,19 @@ public:
     bool preserve_xing = false;
 
     /**
+     * @brief Write nothing when a frame is damaged; @ref damaged_frames tells how many are.
+     *
+     * A frame whose data ends before everything it declares makes decoders read on
+     * into the bytes after it, and those change with any repack of its neighbours,
+     * even one that keeps every bit of the frame itself. Only seen with
+     * @ref recompress_huffman, which is what decodes the frames.
+     */
+    bool refuse_damaged = false;
+
+    /** @brief How many frames the last @ref process found damaged. */
+    mutable std::size_t damaged_frames = 0;
+
+    /**
      * @brief Work out the constant bitrate but write nothing.
      *
      * @ref process still parses and repacks — the answer comes out of that same

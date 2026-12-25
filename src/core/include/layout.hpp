@@ -14,7 +14,7 @@ struct LayoutFrame {
     bool fixed = false;        // keeps fixed_index/fixed_padding, and the reservoir restarts empty after it
     int fixed_index = 0;
     bool fixed_padding = false;
-    bool pinned = false;       // keeps fixed_index/fixed_padding, the reservoir goes on as usual
+    int missing = 0;           // bytes it reaches back for beyond the reservoir, which has to leave them room
 };
 
 // The last frame before a stream break: the frame after it reaches back `extra`
@@ -77,9 +77,8 @@ private:
                       std::vector<int32_t>& next) const;
     std::vector<int32_t> to_costs(const std::vector<Run>& runs) const;
     std::vector<Run> from_costs(const std::vector<int32_t>& costs) const;
-    static bool allows(const LayoutFrame& frame, const Option& o) {
-        return !frame.pinned || (o.index == frame.fixed_index && o.padding == frame.fixed_padding);
-    }
+    // Drops the states that leave a frame no room for the bytes it misses, unless all do.
+    void make_room(std::vector<Run>& runs, const LayoutFrame& frame) const;
     bool transition_ok(int r, int data, const LayoutFrame& frame, const LayoutSeam* seam) const;
 };
 
