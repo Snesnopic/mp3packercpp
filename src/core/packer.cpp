@@ -1205,11 +1205,9 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         // structurally valid.
         h |= static_cast<uint32_t>(bitrate_use.padding ? 1 : 0) << 9
            | (static_cast<uint32_t>(frame.header.channel_mode) << 6);
-        uint32_t mode_ext = 0;
-        if (frame.header.channel_mode == ChannelMode::JointStereo) {
-            mode_ext = (frame.header.ms_stereo ? 2 : 0) | (frame.header.is_stereo ? 1 : 0);
-        }
-        h |= mode_ext << 4;
+        // The extension means nothing outside joint stereo, but ffmpeg lowers the gain by it anyway.
+        const size_t mode_at = frame_start_of(frame) + 3;
+        h |= mode_at < file.size() ? file[mode_at] & 0x30u : 0u;
         h |= static_cast<uint32_t>(frame.header.copyright ? 1 : 0) << 3;
         h |= static_cast<uint32_t>(frame.header.original ? 1 : 0) << 2;
         h |= static_cast<uint32_t>(frame.header.emphasis);
