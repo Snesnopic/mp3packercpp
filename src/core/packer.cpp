@@ -1280,6 +1280,20 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
             stream_end_in += tail_end;
         }
     }
+    // the same for files joined with nothing in between: the byte count tells where the first one ended
+    if (has_xing && stream_end == mp3_end_pos && optimized_main_data[0].size() >= 16) {
+        const uint8_t* tag = optimized_main_data[0].data();
+        const size_t frames = read_be(tag + 8, 4), bytes = read_be(tag + 12, 4);
+        if ((read_be(tag + 4, 4) & 3) == 3 && frames > 0 && frames < N - 1) {
+            const size_t start = frame_start_of(all_frames[0]), end = frame_start_of(all_frames[frames + 1]);
+            const auto gap = [bytes](const size_t v) { return bytes > v ? bytes - v : v - bytes; };
+            if (gap(end - start) < gap(stream_end_in - start)) {
+                stream_end = audio_frame_file_pos[frames];
+                stream_end_in = end;
+                audio_frame_file_pos.resize(frames);
+            }
+        }
+    }
     
     // patch xing header fields (bytes count + TOC) if present
     const auto patch = [&out_bytes](const size_t at, const uint8_t* p, const size_t n) {
