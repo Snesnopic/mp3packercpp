@@ -515,6 +515,20 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
     }
     const auto missing_of = [&](const size_t i) { return missing[i]; };
 
+    // ffmpeg skips the granules whose bytes are missing, and one after them that
+    // reuses their scalefactors gets those it read last, in an earlier frame: there
+    // they stay as they are.
+    std::vector<uint8_t> keep_scalefactors(N, 0);
+    for (size_t i = first_audio + 1; i < N; ++i) {
+        const auto& scfsi = all_frames[i].side_info.scfsi;
+        if (missing[i] == 0 || !std::any_of(&scfsi[0][0], &scfsi[0][0] + sizeof(scfsi) / sizeof(scfsi[0][0]), [](const bool b) { return b; })) continue;
+        for (size_t j = i; j-- > first_audio;) {
+            keep_scalefactors[j] = 1;
+            if (missing[j] == 0) break;
+        }
+    }
+    if (!tail_runs.empty()) keep_scalefactors[N - 1] = 1;
+
     unsigned int active_threads = num_threads > 0 ? num_threads : std::max(1u, std::thread::hardware_concurrency());
 
     const auto optimize_frames = [&](const size_t first, const size_t last) {
@@ -740,7 +754,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
                     for (int ch = 0; ch < n_ch; ++ch) {
                         // the right channel's scalefactors above its last nonzero band
                         // are intensity positions, not steps
-                        bool eligible = !(frame.header.is_stereo && ch == 1);
+                        bool eligible = !(frame.header.is_stereo && ch == 1) && !keep_scalefactors[i];
                         for (int gr = 0; gr < 2 && eligible; ++gr) {
                             const GrChInfo& g = frame.side_info.gr[gr][ch];
                             eligible = !work[gr][ch].sf_truncated &&
