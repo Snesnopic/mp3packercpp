@@ -7,12 +7,19 @@
 #include "minimp3_ex.h"
 #include <cstdio>
 #include <cstdlib>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 int main(int argc, char** argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: minimp3_pcm IN > OUT.f32\n");
         return 2;
     }
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     mp3dec_t dec;
     mp3dec_file_info_t info;
     if (mp3dec_load(&dec, argv[1], &info, nullptr, nullptr) != 0) return 1;
