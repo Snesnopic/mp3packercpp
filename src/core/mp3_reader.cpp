@@ -103,6 +103,8 @@ void Mp3Reader::skip_leading_junk() {
         DEBUG_LOG("Skipped " << (at - pos_) << " bytes before the first frame. Stored in start_junk.");
         start_junk_.insert(start_junk_.end(), data_.begin() + static_cast<ptrdiff_t>(pos_),
                            data_.begin() + static_cast<ptrdiff_t>(at));
+        const auto here = header_at(pos_), found = header_at(at);
+        broken_start_ = here && here->version == found->version && here->samplerate == found->samplerate;
         pos_ = at;
         return;
     }

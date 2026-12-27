@@ -51,10 +51,17 @@ public:
      */
     [[nodiscard]] const std::vector<uint8_t>& get_end_junk() const { return end_junk_; }
 
+    /**
+     * @brief Whether the audio begins with a frame that no other follows where it should.
+     * @return True when get_start_junk() ends with one.
+     */
+    [[nodiscard]] bool starts_with_broken_frame() const { return broken_start_; }
+
 private:
     std::vector<uint8_t> data_;           ///< Whole file contents
     size_t pos_ = 0;                      ///< Read cursor into data_
     bool exhausted_ = false;              ///< Set once a read has run off the end
+    bool broken_start_ = false;           ///< The junk before the first frame starts with another's header
     std::vector<uint8_t> start_junk_;     ///< Buffer storing ID3v2 or pre-audio data
     std::vector<uint8_t> end_junk_;       ///< Buffer storing ID3v1 or post-audio data
 

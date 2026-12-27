@@ -394,6 +394,9 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
     if (all_frames.empty()) {
         throw std::runtime_error("No valid MP3 frames found!");
     }
+    // with a first frame that isn't followed by the second, players start at
+    // different frames, and some without what the others left in the reservoir
+    const size_t broken_start = reader.starts_with_broken_frame() ? 1 : 0;
 
     bool has_xing = false;
     // removed unused xing_frame here
@@ -594,6 +597,9 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
                 const bool is_mpeg1 = frame.header.version == MpegVersion::MPEG1;
                 // Every granule is read before any is written: a channel's two granules
                 // have their scalefactors re-coded together, as granule 1 can reuse granule 0's.
+                // One that has to stay as it is keeps the whole frame so, but the others are
+                // still read: a damaged one among them matters more.
+                const char* keep = nullptr;
                 for (int gr = 0; gr < n_gr; ++gr) {
                 for (int ch = 0; ch < n_ch; ++ch) {
                     const GrChInfo& g = frame.side_info.gr[gr][ch];
@@ -610,7 +616,9 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
                     // whichever boundary we decoded with, re-encoding fixes the
                     // tables to it and changes what the other decoders hear.
                     if (!is_mpeg1 && g.window_switching_flag && g.block_type == 2 && g.mixed_block_flag) {
-                        throw std::runtime_error("lsf mixed block: decoders disagree on region0");
+                        keep = "lsf mixed block: decoders disagree on region0";
+                        data_reader.seek_bit(gc_orig_start + side_copy.gr[gr][ch].part2_3_length);
+                        continue;
                     }
                     if (is_mpeg1) {
                         static constexpr int slen1_tab[] = {0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4};
@@ -696,7 +704,8 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
                     // scalefactors or big values, or that declares more of those than
                     // there are coefficients. Decoders read on past it, into bytes that
                     // depend on how the frames are laid out.
-                    if (!HuffmanOptimizer::decode_quantized_coefficients(coeffs, orig_cfg, data_reader, frame.header.samplerate, max_huff_bits) || max_huff_bits < 0) {
+                    HuffmanOptimizer::Ending ending;
+                    if (!HuffmanOptimizer::decode_quantized_coefficients(coeffs, orig_cfg, data_reader, frame.header.samplerate, max_huff_bits, &ending) || max_huff_bits < 0) {
                         frame_is_damaged[i] = 1;
                         throw std::runtime_error("damaged granule");
                     }
@@ -704,14 +713,20 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
                     // part2_3_length. We read it whole, as the original mp3packer did;
                     // ffmpeg and the ISO reference drop it; minimp3 keeps it only if
                     // just its sign bits overran. Re-encoding would write it inside
-                    // the limit, and every decoder would then play it.
+                    // the limit, and every decoder would then play it. When what is kept
+                    // was read past the limit, it comes from whatever is laid out next.
+                    if (ending.read_past) frame_is_damaged[i] = 1;
+                    // Bits left with room for two more values are half a quad to minimp3
+                    // and stuffing to the others: they have to stay, unless it is zeros.
+                    if (ending.half_quad) keep = "bits left after the last whole quad";
                     if (data_reader.tell_bit() > gc_orig_start + side_copy.gr[gr][ch].part2_3_length) {
-                        throw std::runtime_error("granule overruns part2_3_length");
+                        keep = "granule overruns part2_3_length";
                     }
-                    wk.best = HuffmanOptimizer::find_best_config(coeffs, orig_cfg, frame.header.samplerate);
+                    if (!keep) wk.best = HuffmanOptimizer::find_best_config(coeffs, orig_cfg, frame.header.samplerate);
                     data_reader.seek_bit(gc_orig_start + side_copy.gr[gr][ch].part2_3_length);
                 }
                 }
+                if (keep) throw std::runtime_error(keep);
 
                 bool recoded[2] = {false, false};
                 if (is_mpeg1) {
@@ -867,7 +882,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         }
     }
     
-    this->damaged_frames = static_cast<size_t>(std::count(frame_is_damaged.begin(), frame_is_damaged.end(), uint8_t{1}));
+    this->damaged_frames = static_cast<size_t>(std::count(frame_is_damaged.begin(), frame_is_damaged.end(), uint8_t{1})) + broken_start;
     if (this->damaged_frames > 0 && this->refuse_damaged) return;
 
     DEBUG_LOG("Huffman optimization completed. Running reservoir constraint solver...");

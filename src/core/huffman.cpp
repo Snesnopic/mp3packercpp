@@ -293,7 +293,7 @@ HuffmanOptimizer::HuffmanOptimizer() = default;
 
 bool HuffmanOptimizer::decode_quantized_coefficients(
         Spectrum& coeffs, const HuffmanConfig& config, BitstreamReader& reader,
-        const uint32_t samplerate, const int max_huffman_bits) {
+        const uint32_t samplerate, const int max_huffman_bits, Ending* const ending) {
     int out_off = 0;
     const auto sf_bands = get_sf_bands(samplerate);
     const DecodeLut* luts = decode_luts();
@@ -469,6 +469,8 @@ bool HuffmanOptimizer::decode_quantized_coefficients(
     if (cont) {
         const uint8_t count1_table = config.count1_table_select ? 33 : 32;
         const DecodeEntry* lut = luts[count1_table];
+        const size_t pairs_end = bp;
+        size_t code_end = SIZE_MAX;   // of the last quad, before its signs
         while (out_off <= 572 && bp < bit_limit) {
             if (bp > fast_until) { // last bytes of the data: read a bit at a time
                 reader.seek_bit(bp);
@@ -477,6 +479,7 @@ bool HuffmanOptimizer::decode_quantized_coefficients(
                 while ((got = *tab++) < 0) {
                     if (reader.read_bits(1)) tab -= got;
                 }
+                code_end = reader.tell_bit();
                 for (int mask = 8; mask != 0; mask >>= 1) {
                     coeffs[out_off++] = static_cast<int16_t>((got & mask) ? (reader.read_bits(1) ? -1 : 1) : 0);
                 }
@@ -496,7 +499,22 @@ bool HuffmanOptimizer::decode_quantized_coefficients(
             coeffs[out_off + 2] = q.v[2];
             coeffs[out_off + 3] = q.v[3];
             out_off += 4;
-            bp += static_cast<size_t>(e.length) + count1_signs[got];
+            code_end = bp + static_cast<size_t>(e.length);
+            bp = code_end + count1_signs[got];
+        }
+        if (ending) {
+            ending->read_past = pairs_end > bit_limit || (code_end <= bit_limit && bp > bit_limit);
+            ending->half_quad = false;
+            if (out_off == 574 && bp < bit_limit) {
+                // mostly stuffing, which reads as zeros: then there is nothing to disagree on
+                reader.seek_bit(bp);
+                const int16_t* tab = huffman_tables[count1_table].table;
+                int16_t got = 0;
+                while ((got = *tab++) < 0) {
+                    if (reader.read_bits(1)) tab -= got;
+                }
+                ending->half_quad = reader.tell_bit() <= bit_limit && (got & 12) != 0;
+            }
         }
     }
     reader.seek_bit(bp);

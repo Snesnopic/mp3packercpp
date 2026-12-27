@@ -42,6 +42,12 @@ class HuffmanOptimizer {
 public:
     HuffmanOptimizer();
 
+    /** @brief How a granule's values end, where decoders read them differently. */
+    struct Ending {
+        bool read_past = false;       ///< The last pair, or the signs of the last quad, end past the limit.
+        bool half_quad = false;       ///< The bits left are a quad with values in the only two coefficients there is room for.
+    };
+
     /**
      * @brief Decodes raw bitstream data into 576 quantized spectral coefficients.
      *
@@ -56,10 +62,11 @@ public:
      * @param samplerate Sampling rate of the frame in Hz.
      * @param max_huffman_bits Maximum bits to consume (part2_3_length - part2_length).
      *                         Pass -1 to decode until big_values/count1 are exhausted.
+     * @param ending Set to how the values end.
      * @return False when the bits run out before every declared pair is read, or more
      *         pairs are declared than a granule holds: only damaged frames do either.
      */
-    static bool decode_quantized_coefficients(Spectrum& coeffs, const HuffmanConfig& config, BitstreamReader& reader, uint32_t samplerate, int max_huffman_bits = -1);
+    static bool decode_quantized_coefficients(Spectrum& coeffs, const HuffmanConfig& config, BitstreamReader& reader, uint32_t samplerate, int max_huffman_bits = -1, Ending* ending = nullptr);
 
     /**
      * @brief Performs brute-force search to find the optimal Huffman table combination.
