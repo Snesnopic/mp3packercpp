@@ -523,7 +523,8 @@ static int L3_read_side_info(bs_t *bs, L3_gr_info_t *gr, const uint8_t *hdr)
     {
         gr_count *= 2;
         main_data_begin = get_bits(bs, 9);
-        scfsi = get_bits(bs, 7 + gr_count);
+        /* the private bits come first, and would be taken for the first granule's */
+        scfsi = get_bits(bs, 7 + gr_count) & ((1u << (2*gr_count)) - 1);
     } else
     {
         main_data_begin = get_bits(bs, 8 + gr_count) >> gr_count;
