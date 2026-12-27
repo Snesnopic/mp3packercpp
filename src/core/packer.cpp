@@ -1405,7 +1405,15 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
             // in output: 'Xing'(4) + flags(4) = offset 8
             size_t field_offset = 8;
 
+            // A count that is wrong stays wrong by as much: ffmpeg holds it against the
+            // size of the file to decide whether to trust the tag.
             size_t total_mp3_bytes = stream_end - xing_header_file_pos;
+            if (const size_t said_at = 8 + (flags & 1 ? 4 : 0); (flags & 2) && xing_out.size() >= said_at + 4) {
+                const long long said = read_be(xing_out.data() + said_at, 4);
+                const long long moved = said + static_cast<long long>(total_mp3_bytes) -
+                                        static_cast<long long>(stream_end_in - frame_start_of(all_frames[0]));
+                if (said > 0 && moved > 0) total_mp3_bytes = static_cast<size_t>(moved);
+            }
 
             if (flags & 1) field_offset += 4; // frames field: skip it
             if (flags & 2) {
