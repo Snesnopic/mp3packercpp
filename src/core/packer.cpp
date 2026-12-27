@@ -421,27 +421,34 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
     // the reservoir it inherits, and the repack had rewritten that reservoir: those
     // frames decoded differently afterwards, thousands of samples' worth. Three
     // frames in a row count as audio, so a sync-like pair inside a trailing tag's
-    // picture is not mistaken for any.
-    std::vector<size_t> tail_frames;          // offsets into the end junk
+    // picture is not mistaken for any; fewer do when they end where the file or its
+    // ID3v1 tag does.
+    // There can be several breaks, so several runs of them.
+    std::vector<std::vector<size_t>> tail_runs;   // offsets into the end junk
     size_t tail_reach = 0;
     {
         const auto& junk = reader.get_end_junk();
         const uint8_t* f0 = file.data() + frame_start_of(all_frames[0]);
         const RawHeader stream = raw_header(f0, 4);
-        for (size_t at = 0; at + 4 <= junk.size() && tail_frames.empty(); ++at) {
+        for (size_t at = 0; at + 4 <= junk.size(); ++at) {
             if (junk[at] != 0xFF) continue;
             std::vector<size_t> run;
-            for (size_t w = at;;) {
+            size_t w = at;
+            for (;;) {
                 const RawHeader h = raw_header(junk.data() + w, junk.size() - w);
                 if (!h.size || h.version != stream.version || h.rate != stream.rate || w + h.size > junk.size()) break;
                 run.push_back(w);
                 w += h.size;
             }
-            if (run.size() < 3) continue;
-            tail_frames = run;
-            const size_t side = at + 4 + ((junk[at + 1] & 1) ? 0 : 2);
-            tail_reach = stream.version == 3 ? static_cast<size_t>(junk[side] << 1 | junk[side + 1] >> 7)
-                                              : static_cast<size_t>(junk[side]);
+            const bool to_the_end = w == junk.size() || (w + 128 == junk.size() && std::memcmp(junk.data() + w, "TAG", 3) == 0);
+            if (run.empty() || (run.size() < 3 && !to_the_end)) continue;
+            if (tail_runs.empty()) {
+                const size_t side = at + 4 + ((junk[at + 1] & 1) ? 0 : 2);
+                tail_reach = stream.version == 3 ? static_cast<size_t>(junk[side] << 1 | junk[side + 1] >> 7)
+                                                  : static_cast<size_t>(junk[side]);
+            }
+            at = run.back() + raw_header(junk.data() + run.back(), junk.size() - run.back()).size - 1;
+            tail_runs.push_back(std::move(run));
         }
     }
     
@@ -1298,29 +1305,36 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
     // counts only its own file, and ffmpeg checks the byte count against the file
     // to decide whether to trust the tag at all, so extending it changes how long
     // the result plays. The tag says which: its frame count, or failing that its
-    // byte count, is held against the head alone and against head and tail.
+    // byte count, is held against the head alone and against the head with the audio
+    // up to each of the breaks after it.
     size_t stream_end = mp3_end_pos;
     size_t stream_end_in = file.size() - end_junk.size();   // the same point in the input
-    if (has_xing && !tail_frames.empty() && optimized_main_data[0].size() >= 16) {
+    if (has_xing && !tail_runs.empty() && optimized_main_data[0].size() >= 16) {
         const uint8_t* tag = optimized_main_data[0].data();
         const uint32_t flags = read_be(tag + 4, 4);
-        const size_t tail_end = tail_frames.back() + raw_header(end_junk.data() + tail_frames.back(),
-                                                                end_junk.size() - tail_frames.back()).size;
-        const auto closer_to_whole = [](const size_t said, const size_t head, const size_t whole) {
-            const auto gap = [said](const size_t v) { return said > v ? said - v : v - said; };
-            return gap(whole) < gap(head);
+        const auto end_of = [&](const std::vector<size_t>& run) {
+            return run.back() + raw_header(end_junk.data() + run.back(), end_junk.size() - run.back()).size;
         };
-        bool whole = false;
-        if (flags & 1) {
-            whole = closer_to_whole(read_be(tag + 8, 4), N - 1, N - 1 + tail_frames.size());
-        } else if (flags & 2) {
+        size_t described = 0;   // runs the tag speaks of
+        if (flags & 3) {
+            const size_t said = read_be(tag + 8, 4);
             const size_t head_in = file.size() - end_junk.size() - frame_start_of(all_frames[0]);
-            whole = closer_to_whole(read_be(tag + 8, 4), head_in, head_in + tail_end);
+            const auto gap = [said](const size_t v) { return said > v ? said - v : v - said; };
+            size_t frames = N - 1;
+            size_t least = gap(flags & 1 ? frames : head_in);
+            for (size_t r = 0; r < tail_runs.size(); ++r) {
+                frames += tail_runs[r].size();
+                const size_t off = gap(flags & 1 ? frames : head_in + end_of(tail_runs[r]));
+                if (off >= least) continue;
+                least = off;
+                described = r + 1;
+            }
         }
-        if (whole) {
-            for (const size_t at : tail_frames) audio_frame_file_pos.push_back(mp3_end_pos + at);
-            stream_end = mp3_end_pos + tail_end;
-            stream_end_in += tail_end;
+        for (size_t r = 0; r < described; ++r)
+            for (const size_t at : tail_runs[r]) audio_frame_file_pos.push_back(mp3_end_pos + at);
+        if (described > 0) {
+            stream_end = mp3_end_pos + end_of(tail_runs[described - 1]);
+            stream_end_in += end_of(tail_runs[described - 1]);
         }
     }
     // the same for files joined with nothing in between: the byte count tells where the first one ended
