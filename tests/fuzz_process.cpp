@@ -130,6 +130,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     packer.keep_crc = (flags & 2) != 0;
     packer.preserve_xing = (flags & 4) != 0;
     packer.constant_bitrate = (flags & 8) != 0;
+    packer.add_xing = (flags & 16) != 0;
 
     try {
         packer.process(in, out);
@@ -156,7 +157,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                                            std::istreambuf_iterator<char>());
         const int frames_out = frames_chain_cleanly(written);
         if (frames_out == 0) fail("a clean chain of frames came back out broken");
-        if (frames_out != frames_in) fail("repack changed the number of frames");
+        // a Xing frame may have come on top
+        if (frames_out != frames_in && !(packer.add_xing && frames_out == frames_in + 1)) fail("repack changed the number of frames");
     }
     return 0;
 }

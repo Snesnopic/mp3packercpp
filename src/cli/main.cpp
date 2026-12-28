@@ -15,6 +15,8 @@ void printUsage() {
     std::cout << "  --ib       : Print the lowest constant bitrate this file fits in, and exit\n";
     std::cout << "  --keep-crc : Keep (and recompute) the frame CRC where the input had one\n";
     std::cout << "  --preserve-xing : Keep the Xing/Info frame whole, patching only its numbers\n";
+    std::cout << "  --no-xing  : Don't add a Xing frame to variable-bitrate output that has none\n";
+    std::cout << "               (players then show a wrong length)\n";
     std::cout << "  -v         : Verbose output (default: silent on success)\n";
 }
 int main(int argc, const char* argv[]) {
@@ -24,6 +26,7 @@ int main(int argc, const char* argv[]) {
     bool report_bitrate = false;
     bool keep_crc = false;
     bool preserve_xing = false;
+    bool add_xing = true;
     int min_bitrate = 0;
     int num_threads = 0;
     std::filesystem::path input;
@@ -45,6 +48,8 @@ int main(int argc, const char* argv[]) {
             keep_crc = true;
         } else if (arg == "--preserve-xing") {
             preserve_xing = true;
+        } else if (arg == "--no-xing") {
+            add_xing = false;
         } else if (arg == "--cbr") {
             constant_bitrate = true;
         } else if (arg == "--ib") {
@@ -99,6 +104,7 @@ int main(int argc, const char* argv[]) {
         packer.report_bitrate_only = report_bitrate;
         packer.keep_crc = keep_crc;
         packer.preserve_xing = preserve_xing;
+        packer.add_xing = add_xing;
 
         int chosen_bitrate = 0;
         packer.process(input.string(), output.string(), &chosen_bitrate);

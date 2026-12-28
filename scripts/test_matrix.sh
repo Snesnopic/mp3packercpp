@@ -492,7 +492,7 @@ for rate in 44100 22050 11025; do
         [ "$ok" = "yes" ] || { FAIL=$((FAIL + 1)); FAILURES+=("$label :: $ok"); echo "FAIL  $label  ($ok)"; continue; }
         for flags in "" "-z"; do
             out="$WORKDIR/joined_out.mp3"
-            if ! $BIN $flags "$joined" "$out" >/dev/null 2>&1; then ok="pack failed$flags"; break; fi
+            if ! $BIN --no-xing $flags "$joined" "$out" >/dev/null 2>&1; then ok="pack failed$flags"; break; fi
             after="$(chain_length "$out")"
             if [ "$after" = "0" ]; then ok="output is not an unbroken chain ($flags)"; break; fi
             if [ "$after" != "$before" ]; then ok="$before frames in, $after out ($flags)"; break; fi
@@ -954,6 +954,41 @@ for kind in lead-zeros lead-twoid3 lead-overpad lead-falsesync insert lost conca
         fi
         if [ "$status" = "ok" ]; then echo "ok    $label"
         else FAIL=$((FAIL + 1)); FAILURES+=("$label :: $status"); echo "FAIL  $label  ($status)"; fi
+    done
+done
+
+# A constant-bitrate stream with no Xing frame: players take its length from the bitrate
+# of the first frames, and the repack makes that bitrate mean nothing. The output has
+# to show the length it decodes to, whether by a frame added to it or, after junk that
+# would have that frame played as audio, by staying at a constant bitrate.
+echo ""
+echo "== length of streams without a xing frame =="
+for spec in "stereo 44100 128k" "mono 44100 64k" "stereo 48000 192k" "stereo 22050 64k" "mono 8000 16k"; do
+    read -r mode rate kbps <<< "$spec"
+    base="$WORKDIR/nx_base.mp3"
+    ffmpeg -y -v error -f lavfi -i "anoisesrc=duration=9:color=pink:sample_rate=$rate:seed=3,volume='if(gt(mod(t,3),1.5),0.02,1)':eval=frame" \
+           -ac "$([ "$mode" = "mono" ] && echo 1 || echo 2)" -c:a libmp3lame -b:a "$kbps" -write_xing 0 -id3v2_version 0 \
+           -map_metadata -1 "$base" 2>/dev/null
+    for lead in clean junk; do
+        in="$WORKDIR/nx_in.mp3"
+        if [ "$lead" = "junk" ]; then { head -c 700 /dev/zero; cat "$base"; } > "$in"; else cp "$base" "$in"; fi
+        for flags in "" "-z"; do
+            TOTAL=$((TOTAL + 1))
+            label="no-xing/$mode/${rate}Hz/$lead/${flags:-no-z}"
+            out="$WORKDIR/nx_out.mp3"; status=ok
+            if ! $BIN $flags "$in" "$out" >/dev/null 2>&1; then status="pack failed"
+            else
+                ffmpeg -y -v error -i "$in" -f s16le "$WORKDIR/nx_a.s16" 2>/dev/null
+                ffmpeg -y -v error -i "$out" -f s16le "$WORKDIR/nx_b.s16" 2>/dev/null
+                shown="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out")"
+                cmp -s "$WORKDIR/nx_a.s16" "$WORKDIR/nx_b.s16" || status="PCM differs"
+                played="$(($(wc -c < "$WORKDIR/nx_b.s16") / 2 / $([ "$mode" = "mono" ] && echo 1 || echo 2)))"
+                [ "$status" != "ok" ] || awk -v s="$shown" -v p="$played" -v r="$rate" \
+                    'BEGIN { d = s - p / r; exit !(d < 0.1 && d > -0.1) }' || status="shows $shown s for $played samples"
+            fi
+            if [ "$status" = "ok" ]; then echo "ok    $label"
+            else FAIL=$((FAIL + 1)); FAILURES+=("$label :: $status"); echo "FAIL  $label  ($status)"; fi
+        done
     done
 done
 

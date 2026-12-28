@@ -285,6 +285,46 @@ static ChosenBitrate bytes_to_bitrate(const MpegVersion version, const uint32_t 
     return {true, max_frame_size - overhead, 14};
 }
 
+// Whether nothing but ID3v2 tags, if anything, comes before the first frame.
+static bool follows_id3v2(const std::vector<uint8_t>& start_junk) {
+    size_t at = 0;
+    while (start_junk.size() - at >= 10 && std::memcmp(start_junk.data() + at, "ID3", 3) == 0) {
+        const uint8_t* h = start_junk.data() + at;
+        const size_t size = 10 + (static_cast<size_t>(h[6] & 0x7F) << 21 | static_cast<size_t>(h[7] & 0x7F) << 14 |
+                                  static_cast<size_t>(h[8] & 0x7F) << 7 | static_cast<size_t>(h[9] & 0x7F)) +
+                            ((h[5] & 0x10) ? 10 : 0);
+        if (size > start_junk.size() - at) return false;
+        at += size;
+    }
+    return at == start_junk.size();
+}
+
+// A Xing frame for a stream that came without one: the number of frames, of bytes and
+// the seek table. Its header is the first audio frame's but for the bitrate, the
+// smallest that holds the tag, and the CRC, which it doesn't get.
+static std::vector<uint8_t> make_xing_frame(const MpegVersion version, const uint32_t samplerate, const size_t side_info_size,
+                                            const uint8_t* first_header, const std::vector<size_t>& frame_pos, const size_t end) {
+    constexpr int kTagSize = 4 + 4 + 4 + 4 + 100;
+    const ChosenBitrate size = bytes_to_bitrate(version, samplerate, static_cast<int>(side_info_size), kTagSize, 0);
+    std::vector<uint8_t> frame(4 + side_info_size + static_cast<size_t>(size.data_size), 0x00);
+    frame[0] = first_header[0];
+    frame[1] = static_cast<uint8_t>(first_header[1] | 1);
+    frame[2] = static_cast<uint8_t>((first_header[2] & 0x0D) | (size.index << 4) | (size.padding ? 2 : 0));
+    frame[3] = first_header[3];
+
+    uint8_t* tag = frame.data() + 4 + side_info_size;
+    const size_t bytes = end - frame_pos[0] + frame.size();
+    std::memcpy(tag, "Xing", 4);
+    write_be(tag + 4, 4, 7);   // frames, bytes and seek table
+    write_be(tag + 8, 4, static_cast<uint32_t>(frame_pos.size()));
+    write_be(tag + 12, 4, static_cast<uint32_t>(std::min<size_t>(bytes, 0xFFFFFFFF)));
+    for (size_t k = 1; k < 100; ++k) {
+        const size_t pos = frame_pos[k * frame_pos.size() / 100] - frame_pos[0] + frame.size();
+        tag[16 + k] = static_cast<uint8_t>(std::min<size_t>(256 * pos / bytes, 255));
+    }
+    return frame;
+}
+
 // Writes the finished file through a temporary in the same directory and renames it
 // into place. The rename is the only step that touches the destination, so an
 // interrupted or failed run cannot leave a half-written file behind — and repacking
@@ -1078,7 +1118,16 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
 
     int cbr_bitrate = 0;          // 0 means variable bitrate
     int cbr_index = 0;
-    const bool want_cbr = this->constant_bitrate || this->min_bitrate_kbps > 0;
+    // A Xing frame is only one for a player that finds it where the audio should start:
+    // after other bytes ffmpeg plays it. What comes in there at a constant bitrate goes
+    // out at one, or its length would be worked out wrong.
+    const bool xing_fits = follows_id3v2(reader.get_start_junk());
+    const bool stay_constant = this->add_xing && !has_tag_frame && !xing_fits &&
+        std::all_of(all_frames.begin(), all_frames.end(), [&](const Mp3Frame& f) {
+            return f.header.bitrate.index == all_frames[0].header.bitrate.index;
+        });
+    const bool asked_cbr = this->constant_bitrate || this->min_bitrate_kbps > 0;
+    const bool want_cbr = asked_cbr || stay_constant;
     if (want_cbr) {
         // a cut start that no bitrate can keep as it is doesn't rule them all out
         for (int index = 1; index <= 28 && cbr_bitrate == 0; ++index) {
@@ -1092,7 +1141,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
             cbr_bitrate = bitrates[i];
             cbr_index = i;
         }
-        if (cbr_bitrate == 0) {
+        if (cbr_bitrate == 0 && asked_cbr) {
             throw std::runtime_error("no constant bitrate can hold this file");
         }
     }
@@ -1237,7 +1286,7 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
         const auto& frame = all_frames[i];
         const auto& side = frame.side_info;
 
-        if (has_tag_frame && i > 0)
+        if (i >= first_audio)
             audio_frame_file_pos.push_back(out_bytes.size());
 
         if ((has_vbri && i == 0) || i >= n_lay) {
@@ -1540,6 +1589,25 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
                 }
             };
             rebuild();
+        }
+    }
+
+    if (this->add_xing && !has_tag_frame && xing_fits) {
+        // Frames of one size after another are still what a player takes them for.
+        const bool constant = tail_runs.empty() &&
+            std::all_of(chosen_bitrates.begin(), chosen_bitrates.end(),
+                        [&](const ChosenBitrate& b) { return b.index == chosen_bitrates[0].index; });
+        if (!constant) {
+            size_t end = mp3_end_pos;
+            for (const auto& run : tail_runs)
+                for (const size_t at : run) {
+                    audio_frame_file_pos.push_back(mp3_end_pos + at);
+                    end = mp3_end_pos + at + raw_header(end_junk.data() + at, end_junk.size() - at).size;
+                }
+            const size_t start = audio_frame_file_pos[0];
+            const auto tag = make_xing_frame(version, samplerate, all_frames[0].side_info_size, out_bytes.data() + start,
+                                             audio_frame_file_pos, end);
+            out_bytes.insert(out_bytes.begin() + static_cast<ptrdiff_t>(start), tag.begin(), tag.end());
         }
     }
 

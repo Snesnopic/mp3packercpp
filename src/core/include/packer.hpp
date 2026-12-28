@@ -73,6 +73,16 @@ public:
     bool preserve_xing = false;
 
     /**
+     * @brief Give a variable-bitrate result that has no Xing, Info or VBRI frame a Xing one.
+     *
+     * Without it players work out the length and the seek positions from the first
+     * frames' bitrate, which was right for the constant-bitrate stream that came in
+     * and isn't for what goes out. The frame holds no audio and decoders skip it. Off
+     * by default: inside a container every frame is accounted for elsewhere.
+     */
+    bool add_xing = false;
+
+    /**
      * @brief Write nothing when a frame is damaged; @ref damaged_frames tells how many are.
      *
      * A frame whose data ends before everything it declares makes decoders read on
