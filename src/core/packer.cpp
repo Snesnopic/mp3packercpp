@@ -443,9 +443,12 @@ void Packer::process(const std::string& input_file, const std::string& output_fi
             const bool to_the_end = w == junk.size() || (w + 128 == junk.size() && std::memcmp(junk.data() + w, "TAG", 3) == 0);
             if (run.empty() || (run.size() < 3 && !to_the_end)) continue;
             if (tail_runs.empty()) {
-                const size_t side = at + 4 + ((junk[at + 1] & 1) ? 0 : 2);
-                tail_reach = stream.version == 3 ? static_cast<size_t>(junk[side] << 1 | junk[side + 1] >> 7)
-                                                  : static_cast<size_t>(junk[side]);
+                // ffmpeg loses the frame right after the break, which leaves the next one to reach back
+                for (size_t f = 0; f < std::min<size_t>(run.size(), 2); ++f) {
+                    const size_t side = run[f] + 4 + ((junk[run[f] + 1] & 1) ? 0 : 2);
+                    tail_reach = std::max(tail_reach, stream.version == 3 ? static_cast<size_t>(junk[side] << 1 | junk[side + 1] >> 7)
+                                                                          : static_cast<size_t>(junk[side]));
+                }
             }
             at = run.back() + raw_header(junk.data() + run.back(), junk.size() - run.back()).size - 1;
             tail_runs.push_back(std::move(run));
