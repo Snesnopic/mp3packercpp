@@ -142,3 +142,24 @@ jobs:
             build/bin/mp3packercpp
             build/bin/mp3packercpp.exe
             build/bin/Release/mp3packercpp.exe
+
+  no-arguments:
+    name: run without arguments (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-2022 ]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: bash
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --target mp3packercpp --parallel
+      - name: Run without arguments
+        shell: bash
+        run: |
+          bin=$(find build -type f \( -name mp3packercpp -o -name mp3packercpp.exe \) | head -n 1)
+          test -n "$bin"
+          "$bin" < /dev/null

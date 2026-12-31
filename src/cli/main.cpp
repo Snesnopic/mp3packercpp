@@ -20,6 +20,10 @@ void printUsage() {
     std::cout << "  -v         : Verbose output (default: silent on success)\n";
 }
 int main(int argc, const char* argv[]) {
+    if (argc < 2) {
+        printUsage();
+        return EXIT_SUCCESS;
+    }
     bool recompress_huffman = false;
     bool verbose = false;
     bool constant_bitrate = false;
